@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<title>GPS Data Map Display</title>
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<script src="https://cdn.tailwindcss.com"></script>
+	<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+	<style>
+		#map {
+			height: 80vh;
+			width: 100%;
+		}
+
+		/* Legend styling for velocity colors */
+		.leaflet-control.legend {
+			background: white;
+			padding: 6px;
+			border-radius: 4px;
+			font-size: 12px;
+			box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+		}
+
+		.leaflet-control.legend .item { display:flex; align-items:center; margin-bottom:4px; }
+		.leaflet-control.legend .color { width:12px; height:12px; display:inline-block; margin-right:6px; border:1px solid #444; }
+	</style>
+</head>
+<body class="bg-gray-700 min-h-screen flex flex-col">
+	<header class="bg-red-600 shadow p-4 flex items-center justify-between">
+		<h1 class="text-2xl font-bold text-white">Shamir GPS Display</h1>
+		<div class="flex items-center gap-3">
+			<label class="inline-flex items-center cursor-pointer">
+				<input type="file" id="fileInput" accept=".csv" class="hidden">
+				<span class="px-4 py-2 bg-gray-200 border-white-100 border-solid border-2 text-gray-700 hover:text-white rounded hover:bg-gray-500 transition">Load IMotions Study</span>
+			</label>
+
+		</div>
+	</header>
+
+	<!-- Settings panel under header (always visible) -->
+	<div id="settingsPanel" class="bg-gray-900 border-b border-t border-gray-400 text-white">
+		<div class="mx-auto p-3">
+			<div class="flex">
+				<label class="text-sm font-medium pr-2">Show Velocity</label>
+				<label class="relative inline-flex cursor-pointer pr-8">
+					<input type="checkbox" id="velocityToggle" class="sr-only peer" checked>
+					<div class="w-11 h-6 bg-gray-200 rounded-full peer-focus:ring-2 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 peer-checked:bg-green-500"></div>
+					<div class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full transform peer-checked:translate-x-5 transition"></div>
+				</label>
+
+				<label class="text-sm font-medium pr-2">Show Acc</label>
+				<label class="relative inline-flex cursor-pointer pr-8">
+					<input type="checkbox" id="accToggle" class="sr-only peer" checked>
+					<div class="w-11 h-6 bg-gray-200 rounded-full peer-focus:ring-2 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 peer-checked:bg-green-500"></div>
+					<div class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full transform peer-checked:translate-x-5 transition"></div>
+				</label>
+
+				<div class="ml-2 flex items-center">
+					<label class="text-sm font-medium pr-2">Skip first</label>
+					<input id="skipCount" type="number" min="0" step="1" placeholder="0" class="w-20 px-2 border rounded bg-white text-black text-sm" />
+					<span class="text-sm pl-2">points</span>
+				</div>
+
+				<div class="ml-4 flex items-center">
+					<label class="text-sm font-medium pr-2">Arrows</label>
+					<label class="relative inline-flex cursor-pointer pr-8">
+						<input type="checkbox" id="arrowToggle" class="sr-only peer">
+						<div class="w-11 h-6 bg-gray-200 rounded-full peer-focus:ring-2 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 peer-checked:bg-green-500"></div>
+						<div class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full transform peer-checked:translate-x-5 transition"></div>
+					</label>
+				</div>
+
+				<div class="ml-6 flex items-center">
+					<label class="text-sm font-medium pr-2">Marker size</label>
+					<input id="markerSizeSlider" type="range" min="6" max="64" value="16" step="1" class="w-40" />
+					<span id="markerSizeValue" class="text-sm pl-2 text-white">16</span>
+				</div>
+
+			</div>
+		</div>
+	</div>
+
+	<main class="flex-1 flex flex-col items-center justify-center p-4">
+		<div id="map" class="rounded-lg shadow-lg border border-gray-200"></div>
+	</main>
+
+	<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+	<script>
+	// Helper to parse CSV, skipping metadata and extracting lat/lng/vel
+
+	function parseCSV(text) {
+		const lines = text.split(/\r?\n/);
+		console.log(lines.length);
+		let headerIdx = -1;
+		let latIdx = -1, lngIdx = -1, velIdx = -1, accIdx = -1;
+		let dataStart = false;
+		const points = [];
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i];
+			if (line.startsWith('#Display name')) {
+				// Find column indices
+				const headers = line.split(',');
+				latIdx = headers.findIndex(h => h.trim().toLowerCase() === 'lat');
+				lngIdx = headers.findIndex(h => h.trim().toLowerCase() === 'lng');
+				velIdx = headers.findIndex(h => h.trim().toLowerCase() === 'vel');
+				accIdx = headers.findIndex(h => h.trim().toLowerCase() === 'acc');
+			}
+			if (line.startsWith('#DATA')) {
+				dataStart = true;
+				continue;
+			}
+			if (dataStart && !line.startsWith('#') && line.trim() !== '') {
+				const cols = line.split(',');
+				if (latIdx >= 0 && lngIdx >= 0 && velIdx >= 0 && accIdx >= 0) {
+					const lat = parseFloat(cols[latIdx]);
+					const lng = parseFloat(cols[lngIdx]);
+					const vel_mps = parseFloat(cols[velIdx]);
+					const acc = parseFloat(cols[accIdx]);
+					if (!isNaN(lat) && !isNaN(lng) && !isNaN(vel_mps) && !isNaN(acc)) {
+						// Convert m/s to km/h
+						const vel = vel_mps * 3.6;
+						points.push({ lat, lng, vel, acc });
+					}
+				}
+			}
+		}
+		return points;
+	}
+
+	// Color by velocity
+
+	function getMarkerColor(vel) {
+		// vel is now in km/h
+		if (vel < 20) return 'green';
+        if (vel < 40) return 'yellow';
+		if (vel < 80) return 'orange';
+        if (vel < 100) return 'red';
+		return 'black';
+	}
+
+	// Return a stroke color based on acceleration value
+	function getAccelerationColor(acc) {
+		// Default neutral
+		if (acc > 0.4) return '#00FF00';
+		if (acc >= 0) return '#95FF95';
+		if (acc < -0.4) return '#FF0000';
+		if (acc < 0) return '#FF3535';
+		return '#333';
+	}
+
+	// Return the fill color to use for a marker given velocity and a fallback stroke color
+	function getFillColor(vel, fallbackStroke) {
+		return velocityEnabled ? getMarkerColor(vel) : (showBorders ? fallbackStroke : 'transparent');
+	}
+
+	// Store markers globally so we can clear them
+	let mapMarkers = [];
+	// storage for a polyline when in dot mode
+	let routePolyline = null;
+	// Keep last parsed points so we can re-render when UI toggles change
+	let lastPoints = [];
+	// Whether to show marker borders (stroke). Controlled by the UI toggle '#accToggle'.
+	let showBorders = true;
+	// Whether marker color is based on velocity (controlled by '#velocityToggle')
+	let velocityEnabled = true;
+
+	// Number of initial points to skip when plotting
+	let skipCount = 0;
+
+	// Whether to render arrows (true) or connected dots (false)
+	let displayArrows = true;
+
+// Marker size (pixels) used for arrows and dots
+let markerSize = 16;
+
+	// After moving the toggle into settings layer, grab the element now
+	const accToggleEl = document.getElementById('accToggle');
+	const velocityToggleEl = document.getElementById('velocityToggle');
+	const settingsPanel = document.getElementById('settingsPanel');
+	const skipCountEl = document.getElementById('skipCount');
+	const arrowToggleEl = document.getElementById('arrowToggle');
+	const markerSizeSlider = document.getElementById('markerSizeSlider');
+	const markerSizeValue = document.getElementById('markerSizeValue');
+	// Initialize showBorders from the toggle DOM (toggle exists in settings layer)
+	// Note: accToggleEl may be null if DOM hasn't been parsed yet; we guard below
+	// (rest of toggle wiring follows)
+	if (accToggleEl) {
+		showBorders = accToggleEl.checked;
+	}
+
+	if (velocityToggleEl) {
+		velocityEnabled = velocityToggleEl.checked;
+	}
+
+	if (skipCountEl) {
+		skipCountEl.addEventListener('input', () => {
+			// allow only non-negative integers; empty means 0
+			const v = skipCountEl.value;
+			if (v === '') {
+				skipCount = 0;
+			} else {
+				const n = parseInt(v, 10);
+				skipCount = (isNaN(n) || n < 0) ? 0 : n;
+			}
+			if (lastPoints && lastPoints.length > 0 && window.gMap) {
+				// replot without fitting bounds so zoom/center stay the same
+				plotPointsOnMap(window.gMap, lastPoints, false);
+			}
+		});
+
+		// support changing the value with the mouse wheel when hovering the input
+		skipCountEl.addEventListener('wheel', (ev) => {
+			ev.preventDefault();
+			// use shift for larger steps
+			const step = ev.shiftKey ? 10 : 1;
+			let cur = skipCountEl.value === '' ? 0 : parseInt(skipCountEl.value, 10);
+			if (isNaN(cur)) cur = 0;
+			if (ev.deltaY < 0) cur += step; else cur -= step;
+			if (cur < 0) cur = 0;
+			skipCountEl.value = cur;
+			skipCount = cur;
+			if (lastPoints && lastPoints.length > 0 && window.gMap) {
+				plotPointsOnMap(window.gMap, lastPoints, false);
+			}
+		}, { passive: false });
+	}
+
+	if (arrowToggleEl) {
+		displayArrows = arrowToggleEl.checked;
+		arrowToggleEl.addEventListener('change', () => {
+			displayArrows = arrowToggleEl.checked;
+			if (lastPoints && lastPoints.length > 0 && window.gMap) {
+				plotPointsOnMap(window.gMap, lastPoints, false);
+			}
+		});
+	}
+
+	// Marker size slider wiring
+	if (markerSizeSlider) {
+		markerSize = parseInt(markerSizeSlider.value, 10) || 16;
+		if (markerSizeValue) markerSizeValue.textContent = String(markerSize);
+		markerSizeSlider.addEventListener('input', () => {
+			markerSize = parseInt(markerSizeSlider.value, 10) || 16;
+			if (markerSizeValue) markerSizeValue.textContent = String(markerSize);
+			// re-render markers with new size without changing zoom
+			if (lastPoints && lastPoints.length > 0 && window.gMap) {
+				plotPointsOnMap(window.gMap, lastPoints, false);
+			}
+		});
+	}
+
+	// Create a Leaflet control for the velocity + acceleration legend but don't add it yet
+	let velocityLegendControl = L.control({ position: 'topleft' });
+	velocityLegendControl.onAdd = function(map) {
+		const div = L.DomUtil.create('div', 'leaflet-control legend');
+		// velocity section (wrap so we can toggle it)
+		const velDisplay = velocityEnabled ? 'block' : 'none';
+		// use helper to derive legend colors (sample values in middle of ranges)
+		const vColor1 = getMarkerColor(10);   // <20
+		const vColor2 = getMarkerColor(30);   // 20-40
+		const vColor3 = getMarkerColor(60);   // 40-80
+		const vColor4 = getMarkerColor(90);   // 80-100
+		const vColor5 = getMarkerColor(110);  // >=100
+		const velHtml = '<div class="vel-section" style="display:' + velDisplay + ';">' +
+			'<div style="font-weight:bold;margin-bottom:6px;">Velocity (km/h)</div>' +
+			'<div class="item"><span class="color" style="background:' + vColor1 + '"></span><span>&lt; 20</span></div>' +
+			'<div class="item"><span class="color" style="background:' + vColor2 + '"></span><span>20 - 40</span></div>' +
+			'<div class="item"><span class="color" style="background:' + vColor3 + '"></span><span>40 - 80</span></div>' +
+			'<div class="item"><span class="color" style="background:' + vColor4 + '"></span><span>80 - 100</span></div>' +
+			'<div class="item"><span class="color" style="background:' + vColor5 + '"></span><span>&gt;= 100</span></div>' +
+			'</div>';
+		// acceleration section, initial display depends on current showBorders value
+		const accDisplay = showBorders ? 'block' : 'none';
+		// sample acceleration values to generate legend colors
+		const aColor1 = getAccelerationColor(0.5);  // >0.4
+		const aColor2 = getAccelerationColor(0.2);  // 0-0.4
+		const aColor4 = getAccelerationColor(-0.2); // -0.4 - 0
+		const aColor5 = getAccelerationColor(-0.5); // < -0.4
+		const accHtml = '<div class="acc-section" style="display:' + accDisplay + '; margin-top:6px;">' +
+			'<div style="font-weight:bold;margin-bottom:6px;">Acceleration (m/s²)</div>' +
+			'<div class="item"><span class="color" style="background:' + aColor1 + '"></span><span>&gt; 0.4</span></div>' +
+			'<div class="item"><span class="color" style="background:' + aColor2 + '"></span><span>0 - 0.4</span></div>' +
+			'<div class="item"><span class="color" style="background:' + aColor4 + '"></span><span>-0.4 - 0</span></div>' +
+			'<div class="item"><span class="color" style="background:' + aColor5 + '"></span><span>&lt; -0.4</span></div>' +
+			'</div>';
+		div.innerHTML = velHtml + accHtml;
+		return div;
+	};
+
+	// Helper to keep legend presence and sections in sync with toggles
+	function updateLegendVisibility() {
+		const legendRoot = document.querySelector('.leaflet-control.legend');
+		// If neither velocity nor acc is enabled, remove legend entirely
+		if (!velocityEnabled && !showBorders) {
+			if (legendRoot) {
+				try { velocityLegendControl.remove(); } catch (e) {}
+			}
+			return;
+		}
+		// Ensure legend exists
+		if (!legendRoot) {
+			velocityLegendControl.addTo(window.gMap);
+		}
+		// Update visibility of vel and acc sections
+		const root = document.querySelector('.leaflet-control.legend');
+		if (!root) return;
+		const velSection = root.querySelector('.vel-section');
+		const accSection = root.querySelector('.acc-section');
+		if (velSection) velSection.style.display = velocityEnabled ? 'block' : 'none';
+		if (accSection) accSection.style.display = showBorders ? 'block' : 'none';
+	}
+
+	// When the toggle changes, update flag and re-render markers if we have data
+if (accToggleEl) {
+	accToggleEl.addEventListener('change', () => {
+		showBorders = accToggleEl.checked;
+		// Re-render all markers with the new border setting
+		if (lastPoints && lastPoints.length > 0 && window.gMap) {
+			plotPointsOnMap(window.gMap, lastPoints, false);
+		}
+
+		// Show/hide acceleration section in legend; add legend if needed
+		updateLegendVisibility();
+	});
+}
+
+// velocity toggle: immediately update marker fillColor to either velocity color or black
+if (velocityToggleEl) {
+	velocityToggleEl.addEventListener('change', () => {
+		velocityEnabled = velocityToggleEl.checked;
+		// Re-render markers to reflect velocity coloring toggle
+		if (lastPoints && lastPoints.length > 0 && window.gMap) {
+			plotPointsOnMap(window.gMap, lastPoints, false);
+		}
+
+		updateLegendVisibility();
+	});
+}
+
+	function plotPointsOnMap(map, points, fitBounds = true) {
+		// cache points so UI changes can replot without re-reading the CSV
+		lastPoints = points.slice();
+
+		// Clear previous markers and polyline
+		if (mapMarkers && mapMarkers.length > 0) {
+			mapMarkers.forEach(m => { try { map.removeLayer(m); } catch (e) {} });
+			mapMarkers = [];
+		}
+		if (routePolyline) {
+			try { map.removeLayer(routePolyline); } catch (e) {}
+			routePolyline = null;
+		}
+
+		if (!points || points.length === 0) return;
+
+		// Determine subset to plot after skipping initial points
+		const start = Math.min(Math.max(0, skipCount || 0), points.length);
+		if (start >= points.length) return; // nothing to plot
+		const plotPoints = points.slice(start);
+		const bounds = [];
+
+		if (displayArrows) {
+			// Arrow mode: draw oriented SVG arrows for all points except the last
+			for (let i = 0; i < plotPoints.length; i++) {
+			//console.log(i);
+				const pt = plotPoints[i];
+				// Set stroke color based on acc
+				const strokeColor = getAccelerationColor(pt.acc);
+
+				if (i < plotPoints.length - 1) {
+					const next = plotPoints[i + 1];
+					// Calculate angle in radians from pt to next (bearing-like)
+					const dLat = next.lat - pt.lat;
+					const dLng = next.lng - pt.lng;
+					const angleRad = Math.atan2(dLng, dLat);
+					const angleDeg = angleRad * 180 / Math.PI;
+
+					// Create an SVG arrow rotated to angleDeg
+					const fill = getFillColor(pt.vel, strokeColor);
+					const stroke = showBorders ? strokeColor : 'transparent';
+					const size = Math.max(6, Math.min(128, markerSize));
+					const half = Math.round(size / 2);
+					const svg = `<div style="transform:rotate(${angleDeg}deg);width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;">` +
+								`<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${size}\" height=\"${size}\" viewBox=\"0 0 ${size} ${size}\">` +
+								`<path d=\"M${Math.round(size*0.375)} ${Math.round(size*0.5)}L${Math.round(size*0.125)} ${Math.round(size*0.5)}L${Math.round(size*0.125)} ${Math.round(size*0.375)}L${Math.round(size*0.5)} ${Math.round(size*0)}L${Math.round(size*0.875)} ${Math.round(size*0.375)}L${Math.round(size*0.875)} ${Math.round(size*0.5)}L${Math.round(size*0.625)} ${Math.round(size*0.5)}L${Math.round(size*0.625)} ${size}L${Math.round(size*0.375)} ${size}L${Math.round(size*0.375)} ${Math.round(size*0.5)}Z\" fill=\"${fill}\" stroke=\"${stroke}\" stroke-width=\"${Math.max(0.4, size*0.04)}\"/>` +
+								`</svg></div>`;
+					const icon = L.divIcon({ className: '', html: svg, iconSize: [size, size], iconAnchor: [half, half] });
+					const marker = L.marker([pt.lat, pt.lng], { icon });
+					marker._origStrokeColor = strokeColor;
+					marker._origStrokeWeight = 0.8;
+					marker._origFillColor = getMarkerColor(pt.vel);
+					marker.bindTooltip(`<b>Speed:</b> ${pt.vel.toFixed(1)} km/h<br><b>Acceleration:</b> ${pt.acc.toFixed(2)} m/s²`, { permanent: false });
+					marker.addTo(map);
+					mapMarkers.push(marker);
+					bounds.push([pt.lat, pt.lng]);
+					} else {
+					// Last point: use a circle marker
+					const fill = getFillColor(pt.vel, strokeColor);
+					const stroke = showBorders ? strokeColor : 'transparent';
+					const marker = L.circleMarker([pt.lat, pt.lng], {
+						radius: Math.max(2, Math.round(markerSize / 4)),
+						fillColor: fill,
+						color: stroke,
+						weight: showBorders ? 0.8 : 0,
+						fillOpacity: 0.8
+					});
+					marker._origStrokeColor = strokeColor;
+					marker._origStrokeWeight = 0.8;
+					marker._origFillColor = getMarkerColor(pt.vel);
+					marker.bindTooltip(`<b>Speed:</b> ${pt.vel.toFixed(1)} km/h<br><b>Acceleration:</b> ${pt.acc.toFixed(2)} m/s²`, { permanent: false });
+					marker.addTo(map);
+					mapMarkers.push(marker);
+					bounds.push([pt.lat, pt.lng]);
+				}
+			}
+		} else {
+			// Dot/polyline mode: place small circle markers and then connect with a polyline
+			const latlngs = [];
+			for (let i = 0; i < plotPoints.length; i++) {
+			//console.log(i);
+				const pt = plotPoints[i];
+				const strokeColor = getAccelerationColor(pt.acc);
+				const fill = getFillColor(pt.vel, strokeColor);
+				const stroke = showBorders ? strokeColor : 'transparent';
+				const marker = L.circleMarker([pt.lat, pt.lng], {
+					radius: Math.max(2, Math.round(markerSize / 5)),
+					fillColor: fill,
+					color: stroke,
+					weight: showBorders ? 0.6 : 0,
+					fillOpacity: 0.9
+				});
+				marker._origStrokeColor = strokeColor;
+				marker._origStrokeWeight = 0.6;
+				marker._origFillColor = getMarkerColor(pt.vel);
+				marker.bindTooltip(`<b>Speed:</b> ${pt.vel.toFixed(1)} km/h<br><b>Acceleration:</b> ${pt.acc.toFixed(2)} m/s²`, { permanent: false });
+				marker.addTo(map);
+				mapMarkers.push(marker);
+				bounds.push([pt.lat, pt.lng]);
+				latlngs.push([pt.lat, pt.lng]);
+			}
+			if (latlngs.length > 1) {
+				// create per-segment polylines colored by average velocity between points
+				const segLayers = [];
+				for (let s = 0; s < latlngs.length - 1; s++) {
+					const a = latlngs[s];
+					const b = latlngs[s + 1];
+					const v1 = (plotPoints[s] && plotPoints[s].vel) || 0;
+					const v2 = (plotPoints[s + 1] && plotPoints[s + 1].vel) || v1;
+					const segColor = getMarkerColor((v1 + v2) / 2);
+					const seg = L.polyline([a, b], { color: segColor, weight: Math.max(1, Math.round(markerSize / 8)), opacity: 0.9 }).addTo(map);
+					segLayers.push(seg);
+				}
+				routePolyline = L.layerGroup(segLayers).addTo(map);
+			} else if (latlngs.length === 1) {
+				// single point, nothing to connect
+			}
+		}
+
+		// Fit map to bounds if requested
+		if (fitBounds && bounds.length > 0) {
+			try { map.fitBounds(bounds, { padding: [20, 20] }); } catch (e) { }
+		}
+	}
+	function initMap() {
+		// create the Leaflet map and attach to the global window for other functions
+		window.gMap = L.map('map').setView([0, 0], 2);
+
+		// Base layers
+		window._streetTiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+			maxZoom: 19,
+			attribution: '&copy; OpenStreetMap contributors'
+		});
+		window._satTiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+			maxZoom: 19,
+			attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye'
+		});
+
+		// start with street base layer
+		window._streetTiles.addTo(window.gMap);
+
+		// Use Leaflet's built-in layer control for switching base layers
+		const baseMaps = {
+			"Street": window._streetTiles,
+			"Satellite": window._satTiles
+		};
+		L.control.layers(baseMaps, null, { collapsed: false }).addTo(window.gMap);
+
+		// wire file input: read CSV and plot
+		const fileInput = document.getElementById('fileInput');
+		if (fileInput) {
+			fileInput.addEventListener('change', function(e) {
+				const f = e.target.files && e.target.files[0];
+				if (!f) return;
+				const reader = new FileReader();
+				reader.onload = function(ev) {
+					try {
+						const pts = parseCSV(ev.target.result || '');
+						lastPoints = pts;
+						plotPointsOnMap(window.gMap, pts, true);
+						updateLegendVisibility();
+					} catch (err) {
+						console.error('Failed to parse file', err);
+					}
+				};
+				reader.readAsText(f);
+			});
+		}
+	}
+
+	// Initialize map now
+	initMap();
+	// Sync legend visibility with current toggle state
+	updateLegendVisibility();
+	</script>
+	<!-- no external map API key required; using Leaflet + OSM tiles -->
+</body>
+</html>
